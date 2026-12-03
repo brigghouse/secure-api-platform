@@ -5,3 +5,10 @@
 # login on purpose (that is what an audit trail is for). In CI those addresses are the
 # Docker network's private range. Nothing else may return private addresses.
 2	IGNORE	(Private IP Disclosure)
+#
+# PII Disclosure (10062) is a credit-card-number pattern. GET /audit (admin only) shows the
+# usernames and targets that clients submitted, and in CI those include the random values
+# Schemathesis sends just before ZAP runs, some of which look like card numbers. Reproduced
+# locally by registering a user named 4111111111111111. The rule stays active everywhere
+# else; only /audit is out of scope for it.
+10062	OUTOFSCOPE	http://127\.0\.0\.1:8000/audit.*
