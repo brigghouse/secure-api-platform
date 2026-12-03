@@ -1,0 +1,10 @@
+# Runtime dependencies. Edit this file, then regenerate the hashed lock file:
+#   pip-compile --generate-hashes --allow-unsafe requirements.in
+fastapi==0.165.1
+uvicorn==0.54.0
+pydantic==2.13.5
+pyjwt==2.15.0
+argon2-cffi==25.1.0
+python-multipart==0.0.32
+psycopg[binary,pool]==3.3.9
+prometheus-client==0.26.0

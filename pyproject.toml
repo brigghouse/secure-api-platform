@@ -1,6 +1,6 @@
 [project]
 name = "incident-tracker-api"
-version = "1.0.0"
+version = "2.0.0"
 description = "A small, security-focused incident tracker API for a SOC team"
 requires-python = ">=3.12"
 
@@ -18,3 +18,9 @@ ignore = ["B008"]  # FastAPI uses Depends() in default arguments by design
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106"]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+exclude_also = ['if __name__ == "__main__":']
