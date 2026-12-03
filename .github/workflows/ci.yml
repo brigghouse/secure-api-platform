@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Lint and format
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Tests (coverage must stay above 90%)
+        run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=90
+      - name: Static security analysis (bandit)
+        run: bandit -q -r app
+      - name: Dependency vulnerabilities (pip-audit)
+        run: pip-audit -r requirements.txt
+
+  container:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t incident-tracker-api:ci .
+      - name: Smoke test the running container
+        run: |
+          docker run -d --name api -p 8000:8000 -e SECRET_KEY="$(openssl rand -hex 32)" incident-tracker-api:ci
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8000/health
+          test "$(docker exec api id -u)" = "10001"
+      - name: Scan image for vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: incident-tracker-api:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Generate SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: incident-tracker-api:ci
+          format: cyclonedx-json
+          artifact-name: sbom.cdx.json
