@@ -1,0 +1,44 @@
+# API + Postgres for local use and for the DAST job in CI.
+#   export SECRET_KEY=$(openssl rand -hex 32) POSTGRES_PASSWORD=$(openssl rand -hex 16)
+#   docker compose up --build
+# Neither secret has a default: compose refuses to start without them.
+name: incident-tracker
+
+services:
+  api:
+    build: .
+    image: incident-tracker-api:local
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY, e.g. export SECRET_KEY=$(openssl rand -hex 32)}
+      DATABASE_URL: postgresql://incidents:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/incidents
+      DOCS_ENABLED: ${DOCS_ENABLED:-true}
+      ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-5}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"  # loopback only
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_DB: incidents
+      POSTGRES_USER: incidents
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    # No ports: the database is reachable only from the api container.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U incidents -d incidents"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  pgdata:

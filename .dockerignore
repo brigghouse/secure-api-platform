@@ -6,3 +6,9 @@ __pycache__
 .pytest_cache
 .ruff_cache
 .coverage
+docs
+*.md
+openapi.json
+.pre-commit-config.yaml
+.zap
+compose.yaml
