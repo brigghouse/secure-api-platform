@@ -64,14 +64,20 @@ jobs:
         run: docker build -t incident-tracker-api:ci .
       - name: Smoke test, run the way production should run it
         run: |
-          docker run -d --name api -p 8000:8000 --read-only --tmpfs /tmp --cap-drop ALL \
+          # Read-only root filesystem: the SQLite file lives on a writable volume, as it does in
+          # production (a PVC in Kubernetes). Here a tmpfs owned by the app user stands in for it.
+          docker run -d --name api -p 8000:8000 --read-only --tmpfs /tmp \
+            --tmpfs /data:rw,uid=10001,gid=10001,mode=0700 --cap-drop ALL \
             --security-opt no-new-privileges -e SECRET_KEY="$(openssl rand -hex 32)" incident-tracker-api:ci
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/health && break; sleep 1; done
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/health && break; sleep 1; done
           curl -fsS http://127.0.0.1:8000/ready
           curl -fsS http://127.0.0.1:8000/metrics | grep -q '^http_requests_total{handler="/health"'
-          ! curl -sSI http://127.0.0.1:8000/health | grep -qi '^server:'
+          if curl -sSI http://127.0.0.1:8000/health | grep -qi '^server:'; then echo 'Server header is exposed'; exit 1; fi
           test "$(docker exec api id -u)" = "10001"
           docker logs api | head -n 1 | python3 -c 'import json, sys; json.loads(sys.stdin.readline())'
+      - name: Container logs (on failure)
+        if: failure()
+        run: docker logs api || true
       - name: Scan image for vulnerabilities (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
