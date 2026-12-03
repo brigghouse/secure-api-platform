@@ -56,6 +56,8 @@ Mapped to the [OWASP API Security Top 10 (2023)](https://owasp.org/API-Security/
 6. **Image scan** with Trivy, failing on fixable HIGH or CRITICAL vulnerabilities
 7. **SBOM** in CycloneDX format, kept as a build artifact
 
+Every third-party action is pinned to a full commit SHA, not a tag, because a tag can be moved to point at malicious code. Dependabot proposes updates to the pins, Python packages and base image weekly.
+
 ## Run it
 
 ```bash
