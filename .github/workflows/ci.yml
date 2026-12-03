@@ -7,40 +7,71 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
   test:
+    name: test (${{ matrix.db }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: incidents_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      # Empty for the SQLite leg: the suite then uses a fresh SQLite file per test.
+      TEST_DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql://postgres:postgres@localhost:5432/incidents_test' || '' }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - name: Install
-        run: pip install -r requirements-dev.txt
+      - name: Install (hash-checked)
+        run: pip install --require-hashes -r requirements-dev.txt
       - name: Lint and format
+        if: matrix.db == 'sqlite'
         run: |
           ruff check .
           ruff format --check .
-      - name: Tests (coverage must stay above 90%)
+      - name: Tests, including OpenAPI drift (coverage must stay at or above 90%)
         run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=90
       - name: Static security analysis (bandit)
+        if: matrix.db == 'sqlite'
         run: bandit -q -r app
       - name: Dependency vulnerabilities (pip-audit)
-        run: pip-audit -r requirements.txt
+        if: matrix.db == 'sqlite'
+        run: |
+          pip-audit --require-hashes -r requirements.txt
+          pip-audit --require-hashes -r requirements-dev.txt
 
   container:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Build image
         run: docker build -t incident-tracker-api:ci .
-      - name: Smoke test the running container
+      - name: Smoke test, run the way production should run it
         run: |
-          docker run -d --name api -p 8000:8000 -e SECRET_KEY="$(openssl rand -hex 32)" incident-tracker-api:ci
-          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/health && break; sleep 1; done
-          curl -fsS http://127.0.0.1:8000/health
+          docker run -d --name api -p 8000:8000 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges -e SECRET_KEY="$(openssl rand -hex 32)" incident-tracker-api:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8000/ready
+          curl -fsS http://127.0.0.1:8000/metrics | grep -q '^http_requests_total{handler="/health"'
+          ! curl -sSI http://127.0.0.1:8000/health | grep -qi '^server:'
           test "$(docker exec api id -u)" = "10001"
+          docker logs api | head -n 1 | python3 -c 'import json, sys; json.loads(sys.stdin.readline())'
       - name: Scan image for vulnerabilities (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -49,8 +80,129 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
       - name: Generate SBOM (CycloneDX)
-        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: incident-tracker-api:ci
           format: cyclonedx-json
-          artifact-name: sbom.cdx.json
+          output-file: sbom.cdx.json
+          upload-artifact: false
+      - name: Save the scanned image, so later jobs test and ship exactly this one
+        run: docker save incident-tracker-api:ci | gzip > image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: |
+            image.tar.gz
+            sbom.cdx.json
+          retention-days: 3
+
+  dast:
+    name: fuzzing and DAST
+    needs: container
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Start API + Postgres (docker compose, scanned image)
+        run: |
+          gunzip -c image.tar.gz | docker load
+          docker tag incident-tracker-api:ci incident-tracker-api:local
+          # Throwaway secrets for this run; later compose commands need them too.
+          for name in SECRET_KEY POSTGRES_PASSWORD; do
+            value="$(openssl rand -hex 32)"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+            export "$name=$value"
+          done
+          ACCESS_TOKEN_MINUTES=60 docker compose up -d --no-build --wait
+      - name: Create an admin and get a token
+        run: |
+          token="$(dast/bootstrap.sh http://127.0.0.1:8000)"
+          echo "::add-mask::$token"
+          echo "API_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "ZAP_AUTH_HEADER_VALUE=Bearer $token" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Property-based API fuzzing (Schemathesis, stateful)
+        run: |
+          pip install --require-hashes -r dast/requirements.txt
+          # Logout is excluded: it would revoke the token the rest of the run depends on.
+          schemathesis run openapi.json --url http://127.0.0.1:8000 -H "Authorization: Bearer $API_TOKEN" \
+            --checks all --exclude-path /auth/logout --max-examples 100 --no-color \
+            --report junit,har --report-dir reports/schemathesis
+      - name: Spec for ZAP (without logout, for the same reason)
+        run: jq 'del(.paths["/auth/logout"])' openapi.json > zap-openapi.json
+      - name: OWASP ZAP API scan
+        uses: zaproxy/action-api-scan@5158fe4d9d8fcc75ea204db81317cce7f9e5453d # v0.10.0
+        with:
+          target: /zap/wrk/zap-openapi.json
+          format: openapi
+          cmd_options: -O http://127.0.0.1:8000
+          rules_file_name: dast/zap-rules.tsv
+          fail_action: true
+          allow_issue_writing: false
+          artifact_name: zap-report
+      - name: No request during fuzzing or scanning caused a server error
+        run: |
+          mkdir -p reports
+          docker compose logs --no-log-prefix api > reports/api.log
+          if grep -E '"status": 5[0-9]{2}' reports/api.log; then exit 1; fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schemathesis-report
+          path: reports/
+          retention-days: 14
+
+  publish:
+    # Only for main, and only the image that passed the scans and the DAST job above.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [container, dast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless signing (cosign) and attestations (Sigstore)
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        id: push
+        run: |
+          gunzip -c image.tar.gz | docker load
+          for tag in "sha-${GITHUB_SHA::12}" latest; do
+            docker tag incident-tracker-api:ci "$IMAGE:$tag"
+            docker push --quiet "$IMAGE:$tag"
+          done
+          digest="$(docker buildx imagetools inspect "$IMAGE:sha-${GITHUB_SHA::12}" --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign (cosign keyless, GitHub OIDC identity)
+        run: cosign sign --yes "$IMAGE@${{ steps.push.outputs.digest }}"
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom.cdx.json
+          push-to-registry: true

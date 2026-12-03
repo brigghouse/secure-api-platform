@@ -1,0 +1,7 @@
+# ZAP API scan rules: <alert id>\t<IGNORE|WARN|FAIL>\t(<name>). Unlisted alerts are WARN, and
+# the CI job fails on any WARN or FAIL. Every IGNORE needs a reason, kept next to it.
+#
+# Private IP Disclosure: GET /audit is admin-only and records the source address of each
+# login on purpose (that is what an audit trail is for). In CI those addresses are the
+# Docker network's private range. Nothing else may return private addresses.
+2	IGNORE	(Private IP Disclosure)
