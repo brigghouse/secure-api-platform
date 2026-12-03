@@ -7,3 +7,7 @@ coverage.xml
 *.db
 .env
 .venv/
+.schemathesis/
+schemathesis-report/
+reports/
+zap-openapi.json
