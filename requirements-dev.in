@@ -2,7 +2,7 @@
 #   pip-compile --generate-hashes --allow-unsafe requirements-dev.in
 -c requirements.txt
 -r requirements.in
-pytest==9.1.1
+pytest==9.2.0
 pytest-cov==7.1.0
 httpx2==2.13.1
 ruff==0.17.6
