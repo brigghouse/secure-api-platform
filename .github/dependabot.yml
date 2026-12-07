@@ -4,16 +4,28 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
   # pip-compile lock files: Dependabot edits the .in pins and regenerates the hashes.
   - package-ecosystem: pip
     directories: [/, /dast]
     schedule:
       interval: weekly
+    groups:
+      pip:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
+    groups:
+      docker-compose:
+        patterns: ["*"]
