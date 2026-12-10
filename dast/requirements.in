@@ -1,3 +1,3 @@
 # Schemathesis for the fuzzing job, hash-locked like the app:
 #   pip-compile --generate-hashes --allow-unsafe dast/requirements.in
-schemathesis==4.34.4
+schemathesis==4.35.1
